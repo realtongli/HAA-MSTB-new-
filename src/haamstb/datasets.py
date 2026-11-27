@@ -141,6 +141,30 @@ def _cic(folder, schema, split, seed):
     if split not in ("group", "iid"):
         raise ValueError("CIC multiclass split must be group or iid")
     labels = schema["labels"]
+    archived = _MANIFESTS / "splits" / f"{schema['dataset'].lower()}_rows.csv.gz"
+    if archived.is_file():
+        # Archived cohort of the manuscript tables: capture file, 0-based data row and role.
+        plan = pd.read_csv(archived)
+        by_name = {p.name: p for p in files}
+        missing = sorted(set(plan["capture"]) - set(by_name))
+        if missing:
+            raise FileNotFoundError(f"Capture files required by {archived.name}: {missing}")
+        frames, targets = [], []
+        for capture, block in plan.groupby("capture", sort=False):
+            rows = block["row"].to_numpy()
+            part = _read_selected(by_name[capture], rows, schema)
+            part.index = block.index
+            frames.append(part)
+            strings = np.asarray(_cic_labels(by_name[capture])[rows], dtype=object)
+            targets.append(pd.Series(pd.Categorical(strings, categories=labels).codes, index=block.index))
+        frame = pd.concat(frames).loc[plan.index].reset_index(drop=True)
+        y = pd.concat(targets).loc[plan.index].to_numpy(np.int64)
+        if (y < 0).any():
+            raise ValueError("Archived rows carry labels outside the manifest label space")
+        role = plan[split].to_numpy()
+        roles = {k: np.flatnonzero(role == k) for k in ("train", "val", "test")}
+        return _prepare(frame, y, roles, labels, "Benign", numeric,
+                        kind="cic", descriptors=descriptors)
     codes = [pd.Categorical(_cic_labels(path), categories=labels).codes for path in files]
     offsets = np.cumsum([0] + [len(c) for c in codes])
     all_codes = np.concatenate(codes)

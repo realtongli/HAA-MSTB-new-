@@ -279,7 +279,7 @@ def run_one(args, experiment, dataset, split, data, name, seed, *, layout=None, 
             ix = roles["id_test"]
             id_score = eval_logits(model, x, ix, device).softmax(1)[:, 1].numpy()
             metrics["id_auroc"] = 100 * roc_auc_score(y[ix], id_score)
-    partition = ("reconstructed CIC cohort" if dataset in ("cic17", "cic18") and not shift
+    partition = ("archived CIC cohort" if dataset in ("cic17", "cic18") and not shift
                  else "train-only ID holdout" if split == "temporal_id"
                  else "public CSV protocol")
     implementation = "common-schedule baseline" if name in BASELINES else "revision configuration"
