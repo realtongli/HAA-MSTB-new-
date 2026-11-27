@@ -1,0 +1,16 @@
+feature,atk_ig,ben_ig
+Total Length of Bwd Packets,6.912781,0.23492806
+Peak IAT Fraction,5.4351907,4.9009385
+Destination Port,4.5228114,3.4420812
+Init_Win_bytes_forward,4.3605595,2.4809918
+Subflow Bwd Bytes,3.9317904,0.22570738
+Init_Win_bytes_backward,2.6552181,1.8169895
+Fwd Active IAT Ratio,1.7648216,4.453251
+Bwd Active IAT Ratio,1.8424323,0.2972351
+Byte Direction Asymmetry,1.0423329,1.0552855
+Fwd IAT Min,1.0546435,0.57276857
+Fwd Header Bytes/Pkt,1.0043236,1.0439965
+Bwd Header Overhead Ratio,0.79649204,0.99164647
+Flow IAT Min,0.8390083,0.43263754
+min_seg_size_forward,0.735072,0.6433689
+Fwd Header Len (dup),0.7169417,0.23122795

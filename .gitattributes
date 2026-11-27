@@ -1,0 +1,5 @@
+# Preserve the supplied result files byte for byte on every platform.
+results/*.csv -text
+*.py text eol=lf
+*.md text eol=lf
+*.json text eol=lf
