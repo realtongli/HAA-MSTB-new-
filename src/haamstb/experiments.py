@@ -237,7 +237,9 @@ def interpretation(model, x, data, indices, names, device, path):
 
 def run_one(args, experiment, dataset, split, data, name, seed, *, layout=None, interpret=False):
     shift = split.startswith("temporal")
-    x = data.x_base if name in SOTA else data.x
+    # Within-flow ratios belong to the HAA-MSTB front end. Baselines and SOTA comparators of the
+    # main tables start from the same base features; the shift tree reference uses the full input.
+    x = data.x if name in VARIANTS or (shift and name in BASELINES) else data.x_base
     features = data.feature_names
     directory = args.results_dir / "diagnostics" / experiment / dataset / split / name
     if layout is not None:
