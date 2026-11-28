@@ -92,6 +92,13 @@ class HAAMSTB(nn.Module):
             raise ValueError(f"The {self.variant!r} variant uses mean pooling")
         return self.sap.weights(self._sequence(x))
 
+    def selective_weights(self, x: torch.Tensor) -> torch.Tensor:
+        """Softmax of the SAP scores without the temperature, the distribution shown in the paper's
+        pooling figure (the classifier itself uses the temperature-scaled, smoothed weights)."""
+        if self.sap is None:
+            raise ValueError(f"The {self.variant!r} variant uses mean pooling")
+        return self.sap.scorer(self._sequence(x)).squeeze(-1).softmax(dim=1)
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         seq = self._sequence(x)
         embedding = self.sap(seq) if self.sap is not None else seq.mean(dim=1)

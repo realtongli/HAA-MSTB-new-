@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 from sklearn.model_selection import StratifiedGroupKFold, train_test_split
 
-from .preprocessing import FlowPreprocessor, feature_fingerprints, split_rows
+from .preprocessing import FlowPreprocessor, feature_fingerprints, numeric_frame, split_rows
 
 
 _MANIFESTS = Path(__file__).resolve().parents[2] / "manifests"
@@ -31,9 +31,13 @@ class FlowDataset:
     labels: list
     normal_idx: int
     preprocessor: FlowPreprocessor
+    raw: np.ndarray | None = None  # numeric fields before imputation, kept on request
+    base: np.ndarray | None = None  # comparator inputs of the CICIDS benchmark tables
 
     @property
     def x_base(self):
+        if self.base is not None:
+            return self.base
         return self.x[:, :self.preprocessor.base_width_]
 
     @property
@@ -42,13 +46,21 @@ class FlowDataset:
 
 
 def _prepare(frame, y, roles, labels, normal, numeric, categorical=(), kind=None,
-             descriptors=(), min_frequency=100, other_bucket=True):
-    encoder = FlowPreprocessor(numeric, categorical, kind, descriptors, min_frequency, other_bucket)
-    encoder.fit(frame.iloc[roles["train"]])
+             descriptors=(), min_frequency=100, other_bucket=True, fit_rows=None, keep_raw=False,
+             plain_base=False):
+    fit = frame.iloc[roles["train"] if fit_rows is None else fit_rows]
+    encoder = FlowPreprocessor(numeric, categorical, kind, descriptors, min_frequency, other_bucket).fit(fit)
     x = np.empty((len(y), len(encoder.feature_names_)), dtype=np.float32)
     for start in range(0, len(y), _CHUNK):
         x[start:start + _CHUNK] = encoder.transform(frame.iloc[start:start + _CHUNK])
-    return FlowDataset(x, y, roles, labels, labels.index(normal), encoder)
+    raw = numeric_frame(frame, numeric).to_numpy() if keep_raw else None
+    base = None
+    if plain_base:
+        # The comparators of the CICIDS benchmark tables received the signed-log fields scaled
+        # in float64, without the descriptors and the float32 storage step of the HAA front end.
+        plain = FlowPreprocessor(numeric).fit(fit)
+        base = np.concatenate([plain.transform(frame.iloc[s:s + _CHUNK]) for s in range(0, len(y), _CHUNK)])
+    return FlowDataset(x, y, roles, labels, labels.index(normal), encoder, raw, base)
 
 
 _CIC_LABELS = {
@@ -88,23 +100,56 @@ def _read_selected(path, selected, schema):
     frame = pd.concat(pieces).loc[selected]
     frame.columns = frame.columns.str.strip()
     frame = frame.rename(columns=schema["input_aliases"])
-    if schema["dataset"] == "CICIDS2018":
-        frame["Fwd Header Len (dup)"] = frame["Fwd Header Len"]
     missing = set(schema["numeric_columns"]) - set(frame)
     if missing:
         raise ValueError(f"{path.name}: missing CIC predictors {sorted(missing)}")
     return frame[schema["numeric_columns"]].reset_index(drop=True)
 
 
-def _cic(folder, schema, split, seed):
+_CIC18_EARLY = ("Wednesday-14-02-2018", "Thursday-15-02-2018", "Friday-16-02-2018")
+_CIC18_LATE = ("Wednesday-21-02-2018", "Thursday-22-02-2018", "Friday-23-02-2018",
+               "Wednesday-28-02-2018", "Thursday-01-03-2018", "Friday-02-03-2018")
+
+
+def _cic18_unseen(files, schema, seed, cap=35_000):
+    """Week 1 (brute force and DoS) for training, Weeks 2-3 (DDoS, web, infiltration, bot) for test."""
+    by_day = {path.name.split("_")[0]: path for path in files}
+    missing = [day for day in _CIC18_EARLY + _CIC18_LATE if day not in by_day]
+    if missing:
+        raise FileNotFoundError(f"CICIDS2018 captures required by the unseen-family split: {missing}")
+    rng = np.random.default_rng(seed)
+    frames, targets, early = [], [], []
+    for days, is_early in ((_CIC18_EARLY, True), (_CIC18_LATE, False)):
+        for day in days:
+            path = by_day[day]
+            strings = np.asarray(_cic_labels(path), dtype=object)
+            rows = np.flatnonzero(strings != "Label")
+            if len(rows) > cap:
+                rows = rows[rng.choice(len(rows), cap, replace=False)]
+            frames.append(_read_selected(path, rows, schema))
+            targets.append((strings[rows] != "Benign").astype(np.int64))
+            early.append(np.full(len(rows), is_early))
+    frame = pd.concat(frames, ignore_index=True)
+    y = np.concatenate(targets)
+    is_early = np.concatenate(early)
+    pool = np.flatnonzero(is_early)
+    train, val = train_test_split(pool, test_size=.15, stratify=y[pool], random_state=seed)
+    roles = {"train": train, "val": val, "test": np.flatnonzero(~is_early)}
+    return _prepare(frame, y, roles, ["Benign", "Attack"], "Benign", schema["numeric_columns"],
+                    kind="cic", descriptors=schema["derived_columns"])
+
+
+def _cic(folder, schema, split, seed, keep_raw=False):
     files = sorted(folder.rglob("*.csv"))
     if not files:
         raise FileNotFoundError(f"No CICFlowMeter CSV files in {folder}")
     numeric = schema["numeric_columns"]
     descriptors = schema["derived_columns"]
+    if split in ("temporal", "temporal_id") and schema["dataset"] == "CICIDS2018":
+        if split != "temporal":
+            raise ValueError("The CICIDS2018 unseen-family split has no in-domain holdout; use temporal")
+        return _cic18_unseen(files, schema, seed)
     if split in ("temporal", "temporal_id"):
-        if schema["dataset"] != "CICIDS2017":
-            raise ValueError("Temporal capture splits require CICIDS2017")
         rng = np.random.default_rng(seed)
         frames, targets, day_masks = [], [], []
         early = ("monday", "tuesday", "wednesday")
@@ -135,8 +180,10 @@ def _cic(folder, schema, split, seed):
         if split == "temporal_id":
             roles["train"], roles["id_test"] = train_test_split(
                 train, test_size=.10, stratify=y[train], random_state=seed)
+        # Medians and min-max bounds come from the whole Monday-Wednesday training pool, before
+        # the in-domain holdout is reserved, as in the reported runs.
         return _prepare(frame, y, roles, ["Benign", "Attack"], "Benign", numeric,
-                        kind="cic", descriptors=descriptors)
+                        kind="cic", descriptors=descriptors, fit_rows=train)
 
     if split not in ("group", "iid"):
         raise ValueError("CIC multiclass split must be group or iid")
@@ -163,8 +210,12 @@ def _cic(folder, schema, split, seed):
             raise ValueError("Archived rows carry labels outside the manifest label space")
         role = plan[split].to_numpy()
         roles = {k: np.flatnonzero(role == k) for k in ("train", "val", "test")}
+        if split == "iid" and "iid_order" in plan:
+            # Keep the within-role order of the recorded random split; it fixes the minibatches.
+            rank = plan["iid_order"].to_numpy()
+            roles = {k: v[np.argsort(rank[v], kind="stable")] for k, v in roles.items()}
         return _prepare(frame, y, roles, labels, "Benign", numeric,
-                        kind="cic", descriptors=descriptors)
+                        kind="cic", descriptors=descriptors, keep_raw=keep_raw, plain_base=True)
     codes = [pd.Categorical(_cic_labels(path), categories=labels).codes for path in files]
     offsets = np.cumsum([0] + [len(c) for c in codes])
     all_codes = np.concatenate(codes)
@@ -187,7 +238,7 @@ def _cic(folder, schema, split, seed):
     groups = feature_fingerprints(frame, numeric) if split == "group" else None
     roles = split_rows(y, split, groups)
     return _prepare(frame, y, roles, labels, "Benign", numeric,
-                    kind="cic", descriptors=descriptors)
+                    kind="cic", descriptors=descriptors, keep_raw=keep_raw, plain_base=True)
 
 
 def _one_file(folder, name):
@@ -207,8 +258,9 @@ def _unsw(folder, schema, split):
         labels = sorted(frame[target].str.strip().unique().tolist())
         y = pd.Categorical(frame[target].str.strip(), categories=labels).codes.astype(np.int64)
         official_train = np.arange(len(blocks[0]))
-        train, val = train_test_split(official_train, test_size=.125,
-                                      stratify=y[official_train], random_state=20261104)
+        # Stratified 15% of the official training file for validation at seed 202604.
+        train, val = map(np.sort, train_test_split(official_train, test_size=.15,
+                                                   stratify=y[official_train], random_state=202604))
         roles = {"train": train, "val": val, "test": np.arange(len(blocks[0]), len(frame))}
         return _prepare(frame, y, roles, labels, "Normal", numeric, categories)
     if split not in ("group", "iid", "binary"):
@@ -218,8 +270,15 @@ def _unsw(folder, schema, split):
     y = pd.Categorical(frame[target].str.strip(), categories=labels).codes.astype(np.int64)
     if (y < 0).any():
         raise ValueError("Unexpected attack category in the service-verified cohort")
-    groups = feature_fingerprints(frame, numeric, categories) if split == "group" else None
-    roles = split_rows(y, "iid" if split == "binary" else split, groups, validation_folds=7)
+    if split == "group":
+        roles = split_rows(y, "group", feature_fingerprints(frame, numeric, categories), validation_folds=7)
+    else:
+        # Random split of the recorded UNSW-NB15 runs: stratified 20% test at seed 42, then 15% of
+        # the remainder for validation at seed 202604.
+        rows = np.arange(len(y))
+        pool, test = train_test_split(rows, test_size=.2, random_state=42, stratify=y)
+        train, val = train_test_split(pool, test_size=.15, random_state=202604, stratify=y[pool])
+        roles = {"train": np.sort(train), "val": np.sort(val), "test": np.sort(test)}
     normal = "Normal"
     if split == "binary":
         y = (y != labels.index(normal)).astype(np.int64)
@@ -274,8 +333,59 @@ def _rt(folder, schema, split):
                     min_frequency=1, other_bucket=False)
 
 
-def load_dataset(data_root, dataset, split="group", seed=2026):
-    """Read a dataset from its distribution folder. Only temporal draws vary by seed."""
+WITHIN_FAMILY_WINDOWS = ("ddos", "portscan", "bot", "web_attack_brute_force", "web_attack_xss",
+                         "ftp_patator", "ssh_patator", "dos_goldeneye", "dos_hulk",
+                         "dos_slowhttptest", "dos_slowloris")
+
+
+def _zip_member_rows(archive, capture, rows):
+    """Read selected 0-based data rows of one CSV inside the CICIDS2017 GeneratedLabelledFlows zip."""
+    order = np.sort(rows)
+    pieces = []
+    with ZipFile(archive) as z:
+        [member] = [m for m in z.namelist() if Path(m).name == capture]
+        with z.open(member) as handle:
+            for block in pd.read_csv(handle, chunksize=_CHUNK, encoding="cp1252", low_memory=False):
+                lo, hi = order.searchsorted([block.index[0], block.index[-1] + 1])
+                if lo < hi:
+                    pieces.append(block.loc[order[lo:hi]])
+    frame = pd.concat(pieces).loc[rows]
+    frame.columns = frame.columns.str.strip()
+    return frame
+
+
+def load_within_family(data_root, window):
+    """One of the 11 chronological within-family windows of CICIDS2017 (timestamped flows)."""
+    if window not in WITHIN_FAMILY_WINDOWS:
+        raise ValueError(f"Unknown window {window!r}; choose from {WITHIN_FAMILY_WINDOWS}")
+    root = Path(data_root)
+    folder = next((root / n for n in _FOLDERS["cic17"] if (root / n).is_dir()), None)
+    archive = next(iter(sorted(folder.rglob("GeneratedLabelledFlows.zip"))), None) if folder else None
+    if archive is None:
+        raise FileNotFoundError("Place GeneratedLabelledFlows.zip of CICIDS2017 under cicids2017/")
+    schema = json.loads((_MANIFESTS / "cicids2017_schema.json").read_text(encoding="utf8"))
+    plan = pd.read_csv(_MANIFESTS / "splits" / "cicids2017_within_family_rows.csv.gz")
+    plan = plan[plan["window"] == window].reset_index(drop=True)
+    frames = []
+    for capture, block in plan.groupby("capture", sort=False):
+        part = _zip_member_rows(archive, capture, block["row"].to_numpy())
+        part.index = block.index
+        frames.append(part)
+    raw = pd.concat(frames).loc[plan.index]
+    labels = raw["Label"].astype(str).str.strip().str.upper().ne("BENIGN").to_numpy(np.int64)
+    y = plan["attack"].to_numpy(np.int64)
+    if not np.array_equal(labels, y):
+        raise ValueError(f"{window}: capture labels differ from the archived row list")
+    frame = raw.rename(columns=schema["input_aliases"])[schema["numeric_columns"]].reset_index(drop=True)
+    roles = {role: np.flatnonzero(plan["role"].to_numpy() == role)
+             for role in ("train", "val", "id_test", "test")}
+    return _prepare(frame, y, roles, ["Benign", "Attack"], "Benign", schema["numeric_columns"],
+                    kind="cic", descriptors=schema["derived_columns"])
+
+
+def load_dataset(data_root, dataset, split="group", seed=2026, keep_raw=False):
+    """Read a dataset from its distribution folder. Only temporal draws vary by seed.
+    keep_raw retains the CICIDS numeric fields before imputation for the historical baselines."""
     aliases = {"cicids2017": "cic17", "cicids2018": "cic18", "unsw_nb15": "unsw",
                "rt-iot2022": "rt_iot2022"}
     key = aliases.get(dataset.lower(), dataset.lower())
@@ -289,7 +399,7 @@ def load_dataset(data_root, dataset, split="group", seed=2026):
         raise FileNotFoundError(f"Expected {names[0]}/ under {root}")
     schema = json.loads((_MANIFESTS / (names[0] + "_schema.json")).read_text(encoding="utf8"))
     if key.startswith("cic"):
-        return _cic(folder, schema, split, seed)
+        return _cic(folder, schema, split, seed, keep_raw)
     if key == "unsw":
         return _unsw(folder, schema, split)
     return _rt(folder, schema, split)

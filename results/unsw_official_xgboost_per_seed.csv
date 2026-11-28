@@ -1,0 +1,4 @@
+dataset,split,model,seed,input_dim,n_test,acc
+unsw,official,XGBoost,42,69,82332,76.90084049944129
+unsw,official,XGBoost,43,69,82332,76.85832968954963
+unsw,official,XGBoost,44,69,82332,76.79759996113297

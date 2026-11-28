@@ -202,10 +202,10 @@
     ]
   },
   "official": {
-    "validation_fraction_of_official_training": 0.125,
-    "validation_seed": 20261104,
-    "validation_status": "Inferred inner split. The overlap count agrees with the archived audit; the exact historical fitting-row membership has not been independently verified.",
-    "reconstruction_check": "153423 fit, 21918 validation, 82332 official test; 8174 test records match at least one fitting row on all 42 raw predictors.",
+    "validation_fraction_of_official_training": 0.15,
+    "validation_seed": 202604,
+    "validation_status": "Stratified by the ten categories, as in the reported runs.",
+    "reconstruction_check": "149039 fit, 26302 validation, 82332 official test.",
     "expected_width": 69,
     "derived_columns": [],
     "reference_order": [
@@ -282,6 +282,6 @@
     "training_file_rows": 175341,
     "testing_file_rows": 82332
   },
-  "iid_split": "The release reserves a stratified 20% test fold at seed 20261104, then one seventh of the remainder for validation at seed 20261105. Multiclass and direct binary use the same nine-family stratification.",
+  "iid_split": "Stratified 20% test fold at seed 42, then 15% of the remainder for validation at seed 202604, as in the reported runs. Multiclass and direct binary share this split.",
   "categorical_note": "Actual categories are fitted on training rows. The reference order applies when the named categories meet the threshold."
 }

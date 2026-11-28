@@ -54,9 +54,17 @@ def common_parser(description):
     return parser
 
 
+# Unseen attack-family shift: CICIDS2017 Monday-Wednesday -> Thursday-Friday and
+# CICIDS2018 14-16 Feb -> 21 Feb-2 Mar, with the settings of the reported runs.
+SHIFT_SETTINGS = {
+    "cic17": dict(epochs=15, lr=0.001, feat_drop=0.12, smoothing=0.0, select="loss", sota_input="base"),
+    "cic18": dict(epochs=25, lr=0.0012, feat_drop=0.05, smoothing=0.02, select="accuracy", sota_input="full"),
+}
+
+
 def training_schedule(dataset, split):
     if split.startswith("temporal"):
-        return 15, 512, 0.001
+        return SHIFT_SETTINGS[dataset]["epochs"], 512, SHIFT_SETTINGS[dataset]["lr"]
     if split == "official":
         return 25, 512, 0.0012
     if dataset == "unsw":
@@ -66,9 +74,15 @@ def training_schedule(dataset, split):
     return 40, 256, 0.0015
 
 
-def make_model(name, width, classes, seed, shift):
+def make_model(name, width, classes, seed, shift, dataset="cic17"):
     if name in VARIANTS:
-        return HAAMSTB(width, classes, variant=name, feat_drop=0.12 if shift else 0.05)
+        return HAAMSTB(width, classes, variant=name,
+                       feat_drop=SHIFT_SETTINGS[dataset]["feat_drop"] if shift else 0.05)
+    if shift and name == "XGBoost":
+        from xgboost import XGBClassifier
+
+        return XGBClassifier(n_estimators=200, max_depth=6, learning_rate=0.1, eval_metric="logloss",
+                             random_state=seed, n_jobs=-1)
     if name in SOTA:
         return make_sota(name, width, classes, seed=seed)
     return make_baseline(name, width, classes, seed=seed)
@@ -84,7 +98,7 @@ def eval_logits(model, x, indices, device):
         return torch.cat(pieces)
 
 
-def train(model, x, y, roles, device, seed, epochs, batch_size, lr, shift):
+def train(model, x, y, roles, device, seed, epochs, batch_size, lr, shift, dataset="cic17"):
     train_ix, val_ix = roles["train"], roles["val"]
     if len(train_ix) < 2 or batch_size < 2:
         raise ValueError("batch normalization requires at least two training examples per batch")
@@ -93,7 +107,9 @@ def train(model, x, y, roles, device, seed, epochs, batch_size, lr, shift):
     model.to(device)
     val_y = torch.from_numpy(y[val_ix])
     use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
-    smoothing = 0.02 if isinstance(model, HAAMSTB) and not shift else 0.0
+    smoothing = 0.0
+    if isinstance(model, HAAMSTB):
+        smoothing = SHIFT_SETTINGS[dataset]["smoothing"] if shift else 0.02
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.0001)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-5)
     rng = np.random.default_rng(seed)
@@ -130,7 +146,8 @@ def train(model, x, y, roles, device, seed, epochs, batch_size, lr, shift):
             raise ValueError(f"non-finite validation loss at epoch {epoch}")
         history.append(dict(epoch=epoch, train_loss=loss_total / len(order),
                             train_acc=correct / len(order), val_loss=loss, val_acc=accuracy))
-        score = (-loss,) if shift else (round(accuracy, 5), -loss)
+        by_loss = shift and SHIFT_SETTINGS[dataset]["select"] == "loss"
+        score = (-loss,) if by_loss else (round(accuracy, 5), -loss)
         if best is None or score > best:
             best = score
             best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
@@ -206,6 +223,7 @@ def interpretation(model, x, data, indices, names, device, path):
     totals = np.zeros((2, x.shape[1]), dtype=np.float64)
     counts = np.zeros(2, dtype=int)
     entropy_rows = []
+    token_weight_sum = 0.0
     attack_classes = [i for i in range(len(data.labels)) if i != data.normal_idx]
     for start in range(0, len(indices), 64):
         ix = indices[start:start + 64]
@@ -221,25 +239,34 @@ def interpretation(model, x, data, indices, names, device, path):
         attr = (features * accumulator / 32).abs().cpu().numpy()
         with torch.no_grad():
             raw, smoothed = model.attention_weights(features)
+            selective = model.selective_weights(features)
             raw_entropy = -(raw * raw.clamp_min(1e-12).log()).sum(1).cpu().numpy()
             smooth_entropy = -(smoothed * smoothed.clamp_min(1e-12).log()).sum(1).cpu().numpy()
+            selective_entropy = -(selective * selective.clamp_min(1e-12).log()).sum(1).cpu().numpy()
+            token_weight_sum += selective.sum(0).cpu().numpy()
         for group in (0, 1):
             mask = attack == group
             counts[group] += mask.sum()
             totals[group] += attr[mask].sum(axis=0, dtype=np.float64)
-        entropy_rows.extend(zip(np.where(attack, "Attack", "Benign"), raw_entropy, smooth_entropy))
+        entropy_rows.extend(zip(np.where(attack, "Attack", "Benign"), raw_entropy, smooth_entropy,
+                                selective_entropy))
     frame = pd.DataFrame(dict(feature=names, mean_abs_ig=totals.sum(0) / counts.sum(),
                               atk_ig=totals[1] / counts[1], ben_ig=totals[0] / counts[0]))
     save_csv(frame.sort_values("mean_abs_ig", ascending=False), path / "ig.csv")
-    save_csv(pd.DataFrame(entropy_rows, columns=["class_group", "entropy", "smoothed_entropy"]),
-             path / "sap.csv")
+    save_csv(pd.DataFrame(entropy_rows, columns=["class_group", "entropy", "smoothed_entropy",
+                                                 "selective_entropy"]), path / "sap.csv")
+    save_csv(pd.DataFrame(dict(token=np.arange(1, len(token_weight_sum) + 1),
+                               mean_selective_weight=token_weight_sum / len(indices))),
+             path / "sap_tokens.csv")
 
 
 def run_one(args, experiment, dataset, split, data, name, seed, *, layout=None, interpret=False):
     shift = split.startswith("temporal")
     # Within-flow ratios belong to the HAA-MSTB front end. Baselines and SOTA comparators of the
-    # main tables start from the same base features; the shift tree reference uses the full input.
-    x = data.x if name in VARIANTS or (shift and name in BASELINES) else data.x_base
+    # main tables start from the same base features; the shift tree reference uses the full input,
+    # and so do the CICIDS2018 shift comparators.
+    full = name in VARIANTS or (shift and (name in BASELINES or SHIFT_SETTINGS[dataset]["sota_input"] == "full"))
+    x = data.x if full else data.x_base
     features = data.feature_names
     directory = args.results_dir / "diagnostics" / experiment / dataset / split / name
     if layout is not None:
@@ -254,14 +281,15 @@ def run_one(args, experiment, dataset, split, data, name, seed, *, layout=None, 
     device = torch.device(args.device)
     torch.manual_seed(seed)
     np.random.seed(seed)
-    model = make_model(name, width, n_classes, seed, shift)
+    model = make_model(name, width, n_classes, seed, shift, dataset)
     neural = isinstance(model, nn.Module)
     epochs, batch_size, lr = training_schedule(dataset, split)
     epochs, batch_size = args.epochs or epochs, args.batch_size or batch_size
     if name in SOTA and not shift:
         lr = 0.0012 if (split == "group" and dataset in ("cic17", "unsw")) else 0.001
     if neural:
-        best_epoch, history = train(model, x, y, roles, device, seed, epochs, batch_size, lr, shift)
+        best_epoch, history = train(model, x, y, roles, device, seed, epochs, batch_size, lr, shift,
+                                    dataset)
         probabilities = eval_logits(model, x, test_ix, device).softmax(1).numpy()
         params = sum(p.numel() for p in model.parameters() if p.requires_grad)
         save_csv(history, path / "history.csv")
@@ -274,13 +302,17 @@ def run_one(args, experiment, dataset, split, data, name, seed, *, layout=None, 
     metrics, bins = classification_metrics(y[test_ix], probabilities, data.normal_idx,
                                            binary_score=shift or split == "binary")
     if shift:
+        def attack_score(ix):
+            if neural:
+                return eval_logits(model, x, ix, device).softmax(1)[:, 1].numpy()
+            return model.predict_proba(x[ix])[:, 1]
+
         va = roles["val"]
-        val_score = eval_logits(model, x, va, device).softmax(1)[:, 1].numpy()
+        val_score = attack_score(va)
         metrics.update(operating_points(y[test_ix], probabilities[:, 1], y[va], val_score))
-        if "id_test" in roles:
-            ix = roles["id_test"]
-            id_score = eval_logits(model, x, ix, device).softmax(1)[:, 1].numpy()
-            metrics["id_auroc"] = 100 * roc_auc_score(y[ix], id_score)
+        # In-domain AUROC on the reserved holdout; without one (temporal) on the source validation flows.
+        ix = roles.get("id_test", va)
+        metrics["id_auroc"] = 100 * roc_auc_score(y[ix], val_score if ix is va else attack_score(ix))
     partition = ("archived CIC cohort" if dataset in ("cic17", "cic18") and not shift
                  else "train-only ID holdout" if split == "temporal_id"
                  else "public CSV protocol")

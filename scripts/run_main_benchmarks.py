@@ -15,8 +15,10 @@ def main():
                         default=["cic17", "cic18", "unsw"])
     parser.add_argument("--splits", nargs="+", choices=("group", "iid", "binary", "official"),
                         default=["group", "iid", "binary", "official"])
-    parser.add_argument("--models", nargs="+", choices=("haa", *BASELINES),
-                        help="default: HAA and baselines on group/iid; HAA on UNSW controls")
+    parser.add_argument("--models", nargs="+", choices=("haa", *BASELINES), default=["haa"],
+                        help="default: HAA; the baselines of the benchmark table are produced by "
+                             "run_historical_baselines.py, and the listed common-schedule baselines "
+                             "are optional")
     parser.add_argument("--skip-interpretability", action="store_true",
                         help="skip CICIDS2017 iid seed-42 Integrated Gradients and SAP diagnostics")
     args = parser.parse_args()
@@ -26,8 +28,7 @@ def main():
         parser.error("binary and official controls require --datasets unsw")
     for dataset, split in tasks:
         data = load_dataset(args.data_root, dataset, split)
-        models = args.models or (("haa", *BASELINES) if split in ("group", "iid") else ("haa",))
-        for name in models:
+        for name in args.models:
             for seed in args.seeds:
                 explain = (dataset, split, name, seed) == ("cic17", "iid", "haa", 42)
                 run_one(args, "main", dataset, split, data, name, seed,

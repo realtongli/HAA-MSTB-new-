@@ -22,12 +22,12 @@
     "Dst IP",
     "Source Port",
     "Src Port",
-    "Protocol",
     "Timestamp",
     "Label"
   ],
   "numeric_columns": [
     "Dst Port",
+    "Protocol",
     "Flow Duration",
     "Tot Fwd Pkts",
     "Tot Bwd Pkts",
@@ -82,7 +82,6 @@
     "Pkt Size Avg",
     "Fwd Seg Size Avg",
     "Bwd Seg Size Avg",
-    "Fwd Header Len (dup)",
     "Fwd Byts/b Avg",
     "Fwd Pkts/b Avg",
     "Fwd Blk Rate Avg",
@@ -147,9 +146,10 @@
     "DDoS LOIC-UDP"
   ],
   "input_aliases": {},
-  "alignment": "The public export has 77 numeric fields after excluding Protocol and Timestamp. The release explicitly repeats Fwd Header Len in the CICIDS2017 duplicate-header slot. The archived 78th input for 2018 could not be verified.",
+  "alignment": "The 78 inputs are the numeric TrafficForML fields after removing Timestamp and the identifier columns, in the order of the archived feature arrays. Protocol is kept as a numeric field.",
   "post_encoding_order": [
     "Dst Port",
+    "Protocol",
     "Flow Duration",
     "Tot Fwd Pkts",
     "Tot Bwd Pkts",
@@ -204,7 +204,6 @@
     "Pkt Size Avg",
     "Fwd Seg Size Avg",
     "Bwd Seg Size Avg",
-    "Fwd Header Len (dup)",
     "Fwd Byts/b Avg",
     "Fwd Pkts/b Avg",
     "Fwd Blk Rate Avg",
@@ -252,9 +251,13 @@
     "Peak IAT Fraction"
   ],
   "cohort": "equal draws per retained class without replacement, seed 42",
-  "cohort_status": "The class sizes are documented. The release draws from rows in sorted capture order with NumPy default_rng and the manifest label order. Historical sampled row IDs were unavailable.",
-  "release_group_train_val_test": [15127, 1977, 3656],
-  "iid_split": "The release reserves a stratified 20% test fold at seed 20261104, then one eighth of the remainder for validation at seed 20261105. Historical membership is unverified.",
+  "cohort_status": "The row list in manifests/splits gives the capture file, data row and role of every sampled flow of the reported runs.",
+  "release_group_train_val_test": [
+    15127,
+    1977,
+    3656
+  ],
+  "iid_split": "The random-split roles are read from the same row list.",
   "group_split": {
     "fingerprint": "signed-log numeric values rounded to two decimals and raw categorical values",
     "outer_folds": 5,

@@ -51,8 +51,12 @@ def attribution(frame):
 
 
 def entropy(frame):
-    fig, axes = plt.subplots(1, 2, figsize=(9, 4), sharex=True)
-    for ax, col, title in zip(axes, ["entropy", "smoothed_entropy"], ["Learned", "After smoothing"]):
+    panels = [("entropy", "Learned"), ("smoothed_entropy", "After smoothing")]
+    if "selective_entropy" in frame:
+        # Softmax of the SAP scores without the temperature, as in the manuscript figure.
+        panels.insert(0, ("selective_entropy", "Selective scores"))
+    fig, axes = plt.subplots(1, len(panels), figsize=(4.5 * len(panels), 4), sharex=True)
+    for ax, (col, title) in zip(axes, panels):
         edges = np.linspace(max(0, frame[col].min() - .01), np.log(32) + .01, 30)
         for group, sub in frame.groupby("class_group"):
             ax.hist(sub[col], bins=edges, density=True, alpha=.55, label=group)

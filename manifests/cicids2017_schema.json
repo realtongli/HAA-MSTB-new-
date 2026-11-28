@@ -329,9 +329,13 @@
     "Peak IAT Fraction"
   ],
   "cohort": "equal draws per retained class without replacement, seed 42",
-  "cohort_status": "The class sizes are documented. The release draws from rows in sorted capture order with NumPy default_rng and the manifest label order. Historical sampled row IDs were unavailable.",
-  "release_group_train_val_test": [11442, 1628, 3507],
-  "iid_split": "The release reserves a stratified 20% test fold at seed 20261104, then one eighth of the remainder for validation at seed 20261105. The archived 11-class test supports agree with this outer seed; membership is unverified.",
+  "cohort_status": "The row list in manifests/splits gives the capture file, data row and role of every sampled flow of the reported runs.",
+  "release_group_train_val_test": [
+    11442,
+    1628,
+    3507
+  ],
+  "iid_split": "The random-split roles are read from the same row list.",
   "group_split": {
     "fingerprint": "signed-log numeric values rounded to two decimals and raw categorical values",
     "outer_folds": 5,

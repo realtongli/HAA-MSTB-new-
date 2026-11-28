@@ -5,3 +5,4 @@ scikit-learn>=1.3
 joblib>=1.2
 xgboost>=2.0
 matplotlib>=3.7
+tensorflow>=2.15  # only for scripts/run_historical_baselines.py

@@ -125,7 +125,11 @@ class FlowPreprocessor:
         extra = calculators[self.ratio_kind](columns)
         if extra.shape[1] != len(self.ratio_names):
             raise ValueError("Ratio schema does not match the descriptors")
-        return signed_log(np.column_stack((x, extra)))
+        continuous = signed_log(np.column_stack((x, extra)))
+        if self.ratio_kind == "cic":
+            # The reported CICIDS runs stored the signed-log features as float32 before scaling.
+            continuous = continuous.astype(np.float32).astype(np.float64)
+        return continuous
 
     def fit(self, training):
         if training.empty:
